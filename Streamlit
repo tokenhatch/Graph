@@ -1,0 +1,147 @@
+import streamlit as st
+import requests
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+from datetime import datetime, timedelta
+
+# --- API Setup ---
+SOLSCAN = "https://public-api.solscan.io"
+HEADERS = {"accept": "application/json"}
+
+# --- API Functions ---
+def fetch_token_meta(addr):
+    r = requests.get(f"{SOLSCAN}/token/meta?tokenAddress={addr}", headers=HEADERS)
+    return r.json()
+
+def fetch_token_holders(addr, limit=10):
+    r = requests.get(f"{SOLSCAN}/token/holders?tokenAddress={addr}&limit={limit}", headers=HEADERS)
+    return r.json()
+
+def fetch_wallet(addr):
+    r = requests.get(f"{SOLSCAN}/account/{addr}", headers=HEADERS)
+    return r.json()
+
+def fetch_pool(addr):
+    r = requests.get(f"{SOLSCAN}/amm/poolInfo?poolAddress={addr}", headers=HEADERS)
+    return r.json()
+
+def calc_fdv(price, supply):
+    return round(price * supply, 2)
+
+# --- Risk Alerts ---
+def display_risk_alerts(holders_data, creator_wallet, pool_wallet):
+    alerts = []
+    top_holders = holders_data.get("data", [])
+    if top_holders:
+        top_balance = top_holders[0]["tokenAmount"]["uiAmount"]
+        total = sum(h["tokenAmount"]["uiAmount"] for h in top_holders)
+        if top_balance / total > 0.5:
+            alerts.append("🚨 Top wallet holds >50% of visible supply")
+        if len(top_holders) < 5:
+            alerts.append("⚠️ Low holder diversity")
+    else:
+        alerts.append("❓ No holder data found")
+
+    if creator_wallet == pool_wallet:
+        alerts.append("🚩 Creator wallet also controls liquidity pool")
+
+    if alerts:
+        st.subheader("🔍 Risk Summary")
+        for alert in alerts:
+            st.error(alert)
+    else:
+        st.success("✅ No major red flags detected")
+
+# --- Charts ---
+def show_holder_pie_chart(holder_data):
+    df = pd.DataFrame([
+        {"Wallet": h["owner"], "Balance": h["tokenAmount"]["uiAmount"]}
+        for h in holder_data.get("data", [])
+    ])
+    fig = px.pie(df, names='Wallet', values='Balance', title="🧠 Token Holder Distribution", hole=0.4)
+    return fig
+
+def show_price_chart(price_history, trigger_price):
+    df = pd.DataFrame(price_history)
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=df["date"], y=df["price"], mode='lines+markers', name='Price'))
+    fig.add_hline(y=trigger_price, line=dict(color="red", dash="dash"), annotation_text="Trigger Price")
+    fig.update_layout(title="📈 Token Price Tracker", xaxis_title="Date", yaxis_title="Price ($)")
+    return fig
+
+def show_velocity_heatmap(tx_data):
+    df = pd.DataFrame(tx_data)
+    df["time"] = pd.to_datetime(df["time"])
+    fig = px.density_heatmap(df, x="time", y="source", z="amount", nbinsx=40,
+                             title="🔥 Token Velocity Heat Map", color_continuous_scale="YlOrRd")
+    return fig
+
+# --- Streamlit UI ---
+st.title("🧠 Crypto Inspector Dashboard")
+
+token = st.text_input("🔎 Token Address")
+wallet = st.text_input("👤 Creator Wallet Address")
+pool = st.text_input("🏦 Liquidity Pool Address")
+price = st.number_input("💰 Current Token Price ($)", value=0.04, format="%.6f")
+supply = st.number_input("📊 Max Token Supply", value=1000000000, format="%d")
+trigger_price = st.number_input("🚨 Price Alert Trigger ($)", value=0.05, format="%.6f")
+
+if token and price and supply:
+    st.subheader("📊 FDV Calculation")
+    fdv = calc_fdv(price, supply)
+    st.success(f"FDV = ${fdv:,}")
+
+    meta = fetch_token_meta(token)
+    st.write("📄 Token Metadata", meta)
+
+    holders = fetch_token_holders(token, limit=5)
+    st.plotly_chart(show_holder_pie_chart(holders), use_container_width=True)
+
+    if wallet and pool:
+        display_risk_alerts(holders, wallet, pool)
+
+if wallet:
+    w = fetch_wallet(wallet)
+    st.subheader("👤 Creator Wallet Overview")
+    st.json(w)
+
+if pool:
+    p = fetch_pool(pool)
+    st.subheader("🏦 Liquidity Pool Snapshot")
+    st.json(p)
+
+# --- Price Alert Logic ---
+st.subheader("🔔 Price Alert Status")
+if price >= trigger_price:
+    st.error("🚨 Token has exceeded the trigger price!")
+elif price >= trigger_price * 0.9:
+    st.warning("⚠️ Near trigger price—watch closely.")
+else:
+    st.success("✅ Token price is stable below alert threshold.")
+
+# --- Dump Detection Example ---
+net_buy_volume = -894700  # Example value
+st.subheader("💸 Dump Detection")
+if net_buy_volume < -100000:
+    st.error("🚨 High net sell volume—possible dump or exit liquidity forming.")
+elif net_buy_volume < 0:
+    st.warning("⚠️ Net selling detected—watch for volatility.")
+else:
+    st.success("✅ Buy pressure outweighs selling.")
+
+# --- Velocity Heatmap Example ---
+tx_data = [
+    {"time": "2025-07-07 14:00", "source": "WalletA", "target": "WalletB", "amount": 50000},
+    {"time": "2025-07-07 14:05", "source": "WalletB", "target": "WalletC", "amount": 49000},
+    {"time": "2025-07-07 14:10", "source": "WalletC", "target": "WalletD", "amount": 47000},
+]
+st.plotly_chart(show_velocity_heatmap(tx_data), use_container_width=True)
+
+# --- Optional Price History Chart ---
+price_history = {
+    "date": ["2025-07-06", "2025-07-07", "2025-07-08"],
+    "price": [0.039, 0.042, price]
+}
+st.plotly_chart(show_price_chart(price_history, trigger_price), use_container_width=True)
+Sent from my iPhone
